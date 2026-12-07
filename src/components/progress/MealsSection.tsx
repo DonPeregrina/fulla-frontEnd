@@ -21,7 +21,10 @@ interface Tile {
   moment: string
   label: string
   meal?: Meal
+  /** La más reciente del momento (la que se ve en el recuadro) */
   image?: ArchivedView
+  /** Todas las del momento: una por hilo */
+  images: ArchivedView[]
 }
 
 // Orden del día; lo que no esté aquí (incluida "Otros") va al final
@@ -32,16 +35,23 @@ const rank = (moment: string) => {
 }
 
 function buildTiles(meals: Meal[], images: ArchivedView[]): Tile[] {
-  const byMoment = new Map(images.map(i => [i.moment.toUpperCase(), i]))
+  // `images` viene de la más reciente a la más antigua: cada grupo conserva ese orden
+  const byMoment = new Map<string, ArchivedView[]>()
+  images.forEach(img => {
+    const moment = img.moment.toUpperCase()
+    byMoment.set(moment, [...(byMoment.get(moment) ?? []), img])
+  })
   const covered = new Set(meals.map(m => m.slot.toUpperCase()))
   const tiles: Tile[] = meals
-    .map(m => ({ moment: m.slot.toUpperCase(), label: m.label, meal: m, image: byMoment.get(m.slot.toUpperCase()) }))
+    .map(m => {
+      const own = byMoment.get(m.slot.toUpperCase()) ?? []
+      return { moment: m.slot.toUpperCase(), label: m.label, meal: m, image: own[0], images: own }
+    })
     // Un momento sin registros ni imagen no aporta nada: no se pinta
     .filter(t => t.image || t.meal.status !== 'no_data')
-  for (const img of images) {
-    const moment = img.moment.toUpperCase()
-    if (!covered.has(moment)) tiles.push({ moment, label: momentLabel(moment), image: img })
-  }
+  byMoment.forEach((own, moment) => {
+    if (!covered.has(moment)) tiles.push({ moment, label: momentLabel(moment), image: own[0], images: own })
+  })
   return tiles.sort((a, b) => rank(a.moment) - rank(b.moment))
 }
 
@@ -238,7 +248,9 @@ export default function MealsSection({ date, meals, indicators }: { date: string
                   </div>
                   <Dialog.Close className="rounded-full bg-[#EDE9F8] p-1.5 text-mn-plum" aria-label="Cerrar"><X size={14} /></Dialog.Close>
                 </div>
-                {open.image && <img src={open.image.url} alt={open.image.description} className="w-full rounded-2xl border border-[#DDD5EE]" />}
+                {open.images.map(img => (
+                  <img key={img.key} src={img.url} alt={img.description} className="w-full rounded-2xl border border-[#DDD5EE]" />
+                ))}
                 {open.meal && (
                   <>
                     <div className="flex items-center justify-between rounded-xl bg-[#F8F6FD] px-3 py-2 text-[11px] font-bold text-[#2D2440]">

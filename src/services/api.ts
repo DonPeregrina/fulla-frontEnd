@@ -107,6 +107,12 @@ export const hilosApi = {
     throw new Error('Hilo no disponible')
   },
 
+  /** ¿El hilo genera imágenes? (lo puede consultar el propio usuario) */
+  generaImagenes: (id: string) =>
+    gql<{ group: { imagesEnabled: boolean } | null }>(`
+      query GroupImages($id: ID!) { group(id: $id) { imagesEnabled } }
+    `, { id }).then(d => !!d.group?.imagesEnabled),
+
   /** Para usuarios: obtener sus hilos por IDs (group(id) funciona con user token) */
   getByIds: async (ids: string[], token?: string) => {
     const results = await Promise.all(
@@ -550,7 +556,7 @@ export interface VoiceTurn {
   reply: string
   done: boolean
   /** Respuestas que el agente registró en este turno (en modo pruebas se reportan pero no se guardan). */
-  saved: { questionId: string; body: string; imagen: boolean; nudo: string | null; hiloId?: string | null; visual?: string }[]
+  saved: { questionId: string; body: string; imagen: boolean; nudo: string | null; hiloId?: string | null; faltan?: string[]; visual?: string }[]
   /** Pregunta que el asistente acaba de plantear (si planteó una) y si lleva imagen. */
   question?: VoiceQuestion
   /** Momento del día (nudo) consultado en este turno, si cambió. */

@@ -3,12 +3,15 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import * as Dialog from '@radix-ui/react-dialog'
 import { motion } from 'motion/react'
 import { toast } from 'sonner'
-import { CheckCircle2, X, Pencil, ChevronLeft, ChevronRight } from 'lucide-react'
+import { CheckCircle2, X, Pencil, Trash2, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { getNudos, getHiloNombre, preguntasApi, respuestasApi } from '@/services/api'
 import { nudoColor, type Pregunta, type Respuesta } from '@/types'
 import { todayISO } from '@/lib/utils'
 import { BraidCanvas, type HiloCanvas } from '@/components/BraidCanvas'
+import HiloImagen from '@/components/HiloImagen'
+import { removeImagesOf } from '@/lib/voice/regenerate'
+import { ARCHIVE_KEY } from '@/lib/voice/useArchive'
 
 function isToday(createdAt: string): boolean {
   const today = todayISO()
@@ -66,18 +69,30 @@ function Skeleton() {
 
 // ─── HiloModal ────────────────────────────────────────────────────────────────
 
-function HiloModal({ nudo, hilo, preguntas, respuestasHoyMap, guardando, onGuardar, open, onClose }: {
+function HiloModal({ nudo, hilo, preguntas, respuestasHoyMap, guardando, onGuardar, onBorrar, open, onClose }: {
   nudo: NudoConHilos
   hilo: HiloCanvas
   preguntas: Pregunta[]
   respuestasHoyMap: Record<string, Respuesta>
   guardando: boolean
   onGuardar: (questionId: string, body: string) => void
+  onBorrar: (questionId: string) => void
   open: boolean
   onClose: () => void
 }) {
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [editando, setEditando] = useState<Set<string>>(new Set())
+  const [porBorrar, setPorBorrar] = useState<string | null>(null) // pide un segundo toque antes de borrar
+  const respondidas = preguntas.flatMap(p => {
+    const body = respuestasHoyMap[p.id]?.body
+    return body ? [{ questionId: p.id, body }] : []
+  })
+
+  function handleBorrar(id: string) {
+    setPorBorrar(null)
+    setDrafts(d => { const next = { ...d }; delete next[id]; return next })
+    onBorrar(id)
+  }
 
   function isEditando(id: string) { return editando.has(id) }
   function toggleEdit(p: Pregunta) {
@@ -138,6 +153,13 @@ function HiloModal({ nudo, hilo, preguntas, respuestasHoyMap, guardando, onGuard
                       <button onClick={() => toggleEdit(p)} className="flex items-center justify-center w-7 h-7 rounded-full hover:bg-white/10 transition-colors shrink-0">
                         <Pencil size={13} className="text-mn-sky" />
                       </button>
+                      <button
+                        onClick={() => setPorBorrar(p.id)}
+                        aria-label="Borrar respuesta"
+                        className="flex items-center justify-center w-7 h-7 rounded-full hover:bg-white/10 transition-colors shrink-0"
+                      >
+                        <Trash2 size={13} className="text-[#E8503A]" />
+                      </button>
                     </div>
                   ) : (
                     <div className="flex gap-2">
@@ -159,10 +181,21 @@ function HiloModal({ nudo, hilo, preguntas, respuestasHoyMap, guardando, onGuard
                       </button>
                     </div>
                   )}
+                  {porBorrar === p.id && (
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider">
+                      <span className="text-white">¿Borrar esta respuesta?</span>
+                      <span className="flex gap-2">
+                        <button onClick={() => setPorBorrar(null)} className="rounded-xl bg-white/10 px-3 py-2 text-[#AADDFF]">No</button>
+                        <button onClick={() => handleBorrar(p.id)} className="rounded-xl bg-[#E8503A] px-3 py-2 text-white">Borrar</button>
+                      </span>
+                    </div>
+                  )}
                 </div>
               )
             })}
           </div>
+
+          <HiloImagen moment={nudo.name} hiloId={hilo.id} answers={respondidas} />
 
           <button
             onClick={onClose}
@@ -217,6 +250,33 @@ export default function NudosTab() {
        toast.success('Respuesta guardada') },
     onError: () => toast.error('No se pudo guardar'),
   })
+
+  const borrado = useMutation({
+    mutationFn: ({ respuestaId }: { respuestaId: string; moment: string; huerfanas: string[] }) => respuestasApi.remove(respuestaId),
+    onSuccess: async (_data, { moment, huerfanas }) => {
+      qc.invalidateQueries({ queryKey: ['respuestas-recent', userId] })
+      qc.invalidateQueries({ queryKey: ['respuestas-month', userId] })
+      qc.invalidateQueries({ queryKey: ['bitacoras-dates', userId] })
+      qc.invalidateQueries({ queryKey: ['progress'] })
+      // Las métricas se recalculan en segundo plano: se vuelven a pedir un poco después
+      setTimeout(() => qc.invalidateQueries({ queryKey: ['progress'] }), 8000)
+      if (userId && huerfanas.length > 0) {
+        await removeImagesOf(userId, moment, huerfanas)
+        qc.invalidateQueries({ queryKey: [ARCHIVE_KEY, userId] })
+      }
+      toast.success('Respuesta borrada')
+    },
+    onError: () => toast.error('No se pudo borrar'),
+  })
+
+  function borrar(nudo: NudoConHilos, hiloId: string, questionId: string) {
+    const respuesta = respuestasHoyMap[questionId]
+    if (!respuesta) return
+    const delHilo = nudo.preguntas.filter(p => p.groupId === hiloId).map(p => p.id)
+    // Si era la última respuesta del hilo, su imagen ya no corresponde a nada
+    const quedan = delHilo.some(id => id !== questionId && respuestasHoyMap[id])
+    borrado.mutate({ respuestaId: respuesta.id, moment: nudo.name, huerfanas: quedan ? [] : delHilo })
+  }
 
   const todasRespuestas: Respuesta[] = respuestasData?.answers ?? []
   const preguntasMap: Record<string, Pregunta> = {}
@@ -447,6 +507,7 @@ export default function NudosTab() {
           respuestasHoyMap={respuestasHoyMap}
           guardando={mutation.isPending}
           onGuardar={(qId, body) => mutation.mutate({ questionId: qId, body, respuestaId: respuestasHoyMap[qId]?.id })}
+          onBorrar={qId => borrar(seleccion.nudo, seleccion.hilo.id, qId)}
           open={!!seleccion}
           onClose={() => setSeleccion(null)}
         />
