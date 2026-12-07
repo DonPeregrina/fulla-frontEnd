@@ -39,6 +39,9 @@ export interface MomentData {
   lastQuestionId?: string
   moment?: string
   hiloId?: string
+  /** Preguntas del hilo que el servidor dio por pendientes, y las ya contestadas en esta sesión. */
+  faltan?: string[]
+  respondidas?: string[]
 }
 
 /** Una imagen por (momento del día, hilo): dos hilos con imagen en el mismo momento no se mezclan. */
@@ -83,9 +86,39 @@ export function useAssistant() {
   const momentRef = useRef(DEFAULT_MOMENT)
   const momentsRef = useRef<Record<string, MomentData>>({})
   const drawSeq = useRef<Record<string, number>>({})
+  const questionRef = useRef<VoiceQuestion | null>(null) // la pregunta vigente, leíble dentro de send()
 
-  const addLine = (line: Omit<Line, 'id'>) =>
-    setLines(l => [...l, { id: ++lineId.current, ...line }])
+  const addLine = (line: Omit<Line, 'id'>) => {
+    const id = ++lineId.current
+    setLines(l => [...l, { id, ...line }])
+    return id
+  }
+
+  function changeQuestion(q: VoiceQuestion | null) {
+    questionRef.current = q
+    setQuestion(q)
+  }
+
+  /**
+   * Hay UNA tarjeta por (momento, hilo) y se mueve por el chat en vez de repetirse: al final mientras se está
+   * capturando, o justo antes de `beforeId` cuando se acaba de cerrar. Conserva su id para no reiniciar los stickers.
+   */
+  function placeCard(card: { slot: string; moment?: string; questionId?: string }, beforeId?: number) {
+    const freshId = ++lineId.current
+    setLines(prev => {
+      const old = prev.find(l => l.who === 'card' && l.slot === card.slot)
+      const line: Line = {
+        id: old?.id ?? freshId, who: 'card', text: '', slot: card.slot,
+        moment: card.moment ?? old?.moment, questionId: card.questionId ?? old?.questionId,
+      }
+      const rest = prev.filter(l => l !== old)
+      const at = beforeId === undefined ? -1 : rest.findIndex(l => l.id === beforeId)
+      return at < 0 ? [...rest, line] : [...rest.slice(0, at), line, ...rest.slice(at)]
+    })
+  }
+
+  /** Preguntas del hilo que aún faltan; undefined si todavía no se sabe. */
+  const quedanDe = (m?: MomentData) => m?.faltan?.filter(id => !m.respondidas?.includes(id))
 
   function updateMoment(key: string, fn: (m: MomentData) => MomentData) {
     const next = fn(momentsRef.current[key] ?? { answers: {}, generating: false, pending: false })
@@ -97,14 +130,23 @@ export function useAssistant() {
    * Anota lo dicho en un (momento, hilo) SIN generar imagen. Las respuestas quedan en `answers` de inmediato, así los
    * stickers en vivo de la tarjeta siguen apareciendo mientras se habla; lo único que se aplaza es la llamada a la imagen.
    */
-  function collect(slot: string, moment: string, hiloId: string | undefined, saved: { questionId: string; body: string }[]) {
+  function collect(
+    slot: string, moment: string, hiloId: string | undefined,
+    saved: { questionId: string; visual?: string; faltan?: string[] }[],
+  ) {
+    const dibujables = saved.filter(s => s.visual)
     updateMoment(slot, m => ({
       ...m,
       moment,
       hiloId,
-      answers: { ...m.answers, ...Object.fromEntries(saved.map(s => [s.questionId, s.body])) },
-      lastQuestionId: saved[saved.length - 1].questionId,
-      pending: true,
+      respondidas: [...new Set([...(m.respondidas ?? []), ...saved.map(s => s.questionId)])],
+      faltan: saved[saved.length - 1].faltan,
+      // Un "no" o un "nada" cuenta como contestada, pero no agrega nada al dibujo
+      ...(dibujables.length > 0 && {
+        answers: { ...m.answers, ...Object.fromEntries(dibujables.map(s => [s.questionId, s.visual!])) },
+        lastQuestionId: dibujables[dibujables.length - 1].questionId,
+        pending: true,
+      }),
     }))
   }
 
@@ -118,7 +160,7 @@ export function useAssistant() {
     const seq = (drawSeq.current[slot] = (drawSeq.current[slot] ?? 0) + 1)
     updateMoment(slot, m => ({ ...m, pending: false, generating: true }))
     try {
-      const description = Object.values(snap.answers).join(', ')
+      const description = Object.values(snap.answers).join(', ').slice(0, 500) // tope del servidor
       const blob = await voiceApi.image(snap.lastQuestionId, description)
       if (seq !== drawSeq.current[slot]) return
       const url = URL.createObjectURL(blob)
@@ -142,16 +184,24 @@ export function useAssistant() {
   }
 
   /**
-   * Dibuja lo que ya no va a recibir más respuestas. Un (momento, hilo) con respuestas pendientes ESPERA mientras la
-   * siguiente pregunta que plantea el asistente sea del mismo hilo y momento y lleve imagen; se dibuja cuando la
-   * siguiente es de otro hilo/momento, no lleva imagen, no hay más preguntas o la sesión terminó.
+   * Dibuja los hilos que ya se cerraron: no les faltan preguntas, el asistente pasó a otro hilo (se saltó el resto)
+   * o terminó la sesión. Lo decide el dato del servidor, no que el modelo haya anunciado la siguiente pregunta.
    */
-  function flushFinished(turn: { done: boolean; question?: VoiceQuestion | null }) {
+  function flushFinished(turn: { done: boolean; question?: VoiceQuestion | null }): string[] {
+    const closed: string[] = []
     const q = turn.question
-    const waitingSlot = !turn.done && q?.imagen ? slotKey(q.nudo ?? momentRef.current, q.hiloId) : null
+    const asked = q ? slotKey(q.nudo ?? momentRef.current, q.hiloId) : null
     Object.entries(momentsRef.current).forEach(([slot, m]) => {
-      if (m.pending && slot !== waitingSlot) void drawSlot(slot)
+      if (!m.pending) return
+      const quedan = quedanDe(m)
+      // Un backend sin `faltan` conserva la regla anterior: espera solo si se acaba de preguntar algo del mismo hilo
+      const completo = quedan ? quedan.length === 0 : asked !== slot
+      if (turn.done || completo || (asked !== null && asked !== slot)) {
+        closed.push(slot)
+        void drawSlot(slot)
+      }
     })
+    return closed
   }
 
   /** "Dibujar ahora": el usuario no va a contestar el resto del hilo y quiere ver la imagen ya. */
@@ -216,20 +266,10 @@ export function useAssistant() {
       const turn = await voiceApi.agent(text, historyRef.current, Intl.DateTimeFormat().resolvedOptions().timeZone, dryRun)
       historyRef.current = turn.history
       if (turn.moment) momentRef.current = turn.moment.toUpperCase()
-      if (turn.reply) addLine({ who: 'asistente', text: turn.reply })
-
-      if (turn.question) {
-        setQuestion(turn.question)
-        if (turn.question.nudo) momentRef.current = turn.question.nudo.toUpperCase()
-        if (turn.question.imagen) {
-          addLine({
-            who: 'card', text: '', questionId: turn.question.id, moment: momentRef.current,
-            slot: slotKey(momentRef.current, turn.question.hiloId),
-          })
-        }
-      } else if (turn.done) {
-        setQuestion(null)
-      }
+      const replyId = turn.reply ? addLine({ who: 'asistente', text: turn.reply }) : undefined
+      const previous = questionRef.current
+      if (turn.question?.nudo) momentRef.current = turn.question.nudo.toUpperCase()
+      const touched = new Set<string>() // hilos con algo nuevo en este turno
 
       if (turn.saved.length > 0) {
         setSavedCount(c => c + turn.saved.length)
@@ -244,7 +284,7 @@ export function useAssistant() {
           qc.invalidateQueries({ queryKey: ['bitacoras-dates', userId] })
         }
         // Solo se dibuja lo que trae descripción visual (comida o bebida); un peso o un "nada" no genera imagen
-        const withImage = turn.saved.filter(s => s.imagen && s.visual).map(s => ({ ...s, body: s.visual! }))
+        const withImage = turn.saved.filter(s => s.imagen)
         // Cada respuesta pertenece al momento Y al hilo de SU pregunta (puede ser un momento anterior si el usuario
         // corrige algo). Aquí solo se anotan; la imagen se pide cuando ya no falten respuestas de ese hilo (abajo).
         const bySlot = new Map<string, { moment: string; hiloId?: string; items: typeof withImage }>()
@@ -256,10 +296,28 @@ export function useAssistant() {
           entry.items.push(item)
           bySlot.set(slot, entry)
         })
-        bySlot.forEach((e, slot) => collect(slot, e.moment, e.hiloId, e.items))
+        bySlot.forEach((e, slot) => {
+          collect(slot, e.moment, e.hiloId, e.items)
+          touched.add(slot)
+          placeCard({ slot, moment: e.moment, questionId: e.items[e.items.length - 1].questionId }, replyId)
+        })
       }
-      // Solo se decide al guardar algo o al terminar: un turno de aclaración (sin guardar ni preguntar) no cierra el hilo
-      if (turn.saved.length > 0 || turn.done) flushFinished(turn)
+      // Un turno de aclaración (sin guardar ni preguntar) no cierra el hilo
+      if (turn.saved.length > 0 || turn.question || turn.done) {
+        flushFinished(turn).filter(slot => !touched.has(slot)).forEach(slot => placeCard({ slot }, replyId))
+      }
+
+      // ¿Qué hilo se está capturando ahora? El de la pregunta nueva o, si el asistente solo aclaró algo o preguntó sin
+      // anunciarlo, el de la pregunta vigente mientras le falten respuestas. Su tarjeta baja al final, con el texto en vivo.
+      const target = turn.done ? null : turn.question ?? previous
+      const targetSlot = target?.imagen ? slotKey(target.nudo ?? momentRef.current, target.hiloId) : null
+      const targetMoment = (target?.nudo ?? momentRef.current).toUpperCase()
+      // Sin pregunta nueva, el hilo anterior deja de estar abierto si ya no le falta nada o se cambió de momento
+      const abierto = !!targetSlot && (!!turn.question
+        || (targetMoment === momentRef.current && quedanDe(momentsRef.current[targetSlot])?.length !== 0))
+      if (abierto) placeCard({ slot: targetSlot!, moment: targetMoment, questionId: target!.id })
+      // Hilo cerrado: el texto en vivo vuelve a salir al final del chat y no dentro de una tarjeta que ya quedó arriba
+      changeQuestion(abierto || turn.question ? target : null)
       if (turn.done) setDone(true)
       await speak(turn.reply)
     } catch (e) {
@@ -329,7 +387,7 @@ export function useAssistant() {
     drawSeq.current = {}
     momentRef.current = DEFAULT_MOMENT
     setMoments({})
-    setQuestion(null)
+    changeQuestion(null)
     setLines([])
     setPartial('')
     setStatus('idle')

@@ -39,7 +39,7 @@ const BARS = Array.from({ length: 26 }, (_, i) => ({ h: 6 + Math.round(Math.sin(
  * en vivo (solo con un dictado que dé texto en vivo). Al terminar, la imagen real de Gemini se revela encima.
  */
 export default function FoodCard({
-  moment, questionId, data, live, active, listening, compact, onDrawNow,
+  moment, questionId, data, live, active, listening, onDrawNow,
 }: {
   moment: string
   questionId: string
@@ -47,23 +47,12 @@ export default function FoodCard({
   live: string
   active: boolean
   listening: boolean
-  compact: boolean
   /** Pide la imagen ya, sin esperar a que se cierre el hilo (si el usuario no va a contestar el resto). */
   onDrawNow?: () => void
 }) {
   const said = Object.values(data?.answers ?? {}).join(' ')
   const hits = detectFoods(`${said} ${live}`)
   const image = data?.imageUrl
-
-  if (compact) {
-    // Pregunta anterior del mismo momento: solo queda una miniatura (la imagen vigente está en la tarjeta nueva)
-    return (
-      <div className="self-start flex items-center gap-2 rounded-2xl border border-[#DDD5EE] bg-white px-3 py-2">
-        {image ? <img src={image} alt="" className="h-10 w-10 rounded-lg object-cover" /> : <span className="text-xl">🍽️</span>}
-        <span className="font-mono text-[8px] font-bold uppercase tracking-widest text-mn-sky">{momentLabel(moment)} · registrado</span>
-      </div>
-    )
-  }
 
   return (
     <div className="self-stretch rounded-[20px] border border-[#DDD5EE] bg-white p-3 space-y-2">
