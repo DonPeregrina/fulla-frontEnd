@@ -59,6 +59,8 @@ export interface Pregunta {
 export interface PreguntaAsignada extends Pregunta {
   groupName: string
   categoryName: string | null
+  /** Su hilo genera imágenes (ausente en un backend anterior). */
+  imagesEnabled?: boolean
 }
 
 // ─── Respuestas (Answers en el schema) ───────────────────────────────────────

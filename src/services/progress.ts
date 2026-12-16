@@ -18,6 +18,8 @@ const focus = (date: string): Promise<FocusLists> =>
 
 export const progressApi = {
   focus,
+  /** Vuelve a procesar respuestas propias ya guardadas (recalcula las métricas en segundo plano) */
+  reingest: (answerIds: string[]) => httpClient.post('/progress/reingest', { answerIds }).then(r => r.data),
   foodImage,
   /** Indicadores del día (calorías, macros, verdura), por comida y alimento en foco. Los calcula AgnoRag; Node solo los pasa. */
   daily: (date: string): Promise<ProgressDay> =>

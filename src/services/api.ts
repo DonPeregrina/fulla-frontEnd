@@ -107,12 +107,6 @@ export const hilosApi = {
     throw new Error('Hilo no disponible')
   },
 
-  /** ¿El hilo genera imágenes? (lo puede consultar el propio usuario) */
-  generaImagenes: (id: string) =>
-    gql<{ group: { imagesEnabled: boolean } | null }>(`
-      query GroupImages($id: ID!) { group(id: $id) { imagesEnabled } }
-    `, { id }).then(d => !!d.group?.imagesEnabled),
-
   /** Para usuarios: obtener sus hilos por IDs (group(id) funciona con user token) */
   getByIds: async (ids: string[], token?: string) => {
     const results = await Promise.all(
@@ -317,9 +311,13 @@ export const preguntasApi = {
    */
   mine: async (): Promise<import('@/types').PreguntaAsignada[] | null> => {
     try {
-      const d = await gql<{ myQuestions: import('@/types').PreguntaAsignada[] }>(`
-        query MyQuestions { myQuestions { id body groupId groupName categoryId categoryName } }
+      const query = (extra: string) => gql<{ myQuestions: import('@/types').PreguntaAsignada[] }>(`
+        query MyQuestions { myQuestions { id body groupId groupName categoryId categoryName ${extra} } }
       `)
+      const d = await query('imagesEnabled').catch(e => {
+        if (!isMissingField(e)) throw e // backend sin el dato de imágenes: se pide sin él
+        return query('')
+      })
       cacheGroupNames(d.myQuestions)
       return d.myQuestions
     } catch (e) {

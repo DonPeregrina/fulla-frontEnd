@@ -10,6 +10,7 @@ import { nudoColor, type Pregunta, type Respuesta } from '@/types'
 import { todayISO } from '@/lib/utils'
 import { BraidCanvas, type HiloCanvas } from '@/components/BraidCanvas'
 import HiloImagen from '@/components/HiloImagen'
+import RecalcularMetricas from '@/components/RecalcularMetricas'
 import { removeImagesOf } from '@/lib/voice/regenerate'
 import { ARCHIVE_KEY } from '@/lib/voice/useArchive'
 
@@ -69,7 +70,7 @@ function Skeleton() {
 
 // ─── HiloModal ────────────────────────────────────────────────────────────────
 
-function HiloModal({ nudo, hilo, preguntas, respuestasHoyMap, guardando, onGuardar, onBorrar, open, onClose }: {
+function HiloModal({ nudo, hilo, preguntas, respuestasHoyMap, guardando, onGuardar, onBorrar, generaImagenes, open, onClose }: {
   nudo: NudoConHilos
   hilo: HiloCanvas
   preguntas: Pregunta[]
@@ -77,6 +78,7 @@ function HiloModal({ nudo, hilo, preguntas, respuestasHoyMap, guardando, onGuard
   guardando: boolean
   onGuardar: (questionId: string, body: string) => void
   onBorrar: (questionId: string) => void
+  generaImagenes?: boolean
   open: boolean
   onClose: () => void
 }) {
@@ -195,7 +197,8 @@ function HiloModal({ nudo, hilo, preguntas, respuestasHoyMap, guardando, onGuard
             })}
           </div>
 
-          <HiloImagen moment={nudo.name} hiloId={hilo.id} answers={respondidas} />
+          <HiloImagen moment={nudo.name} hiloId={hilo.id} answers={respondidas} enabled={generaImagenes} />
+          <RecalcularMetricas answerIds={preguntas.flatMap(p => respuestasHoyMap[p.id]?.id ?? [])} />
 
           <button
             onClick={onClose}
@@ -508,6 +511,7 @@ export default function NudosTab() {
           guardando={mutation.isPending}
           onGuardar={(qId, body) => mutation.mutate({ questionId: qId, body, respuestaId: respuestasHoyMap[qId]?.id })}
           onBorrar={qId => borrar(seleccion.nudo, seleccion.hilo.id, qId)}
+          generaImagenes={asignadas?.find(p => p.groupId === seleccion.hilo.id)?.imagesEnabled}
           open={!!seleccion}
           onClose={() => setSeleccion(null)}
         />
