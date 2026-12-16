@@ -58,6 +58,7 @@ function friendly(e: unknown): string {
   if (err?.name === 'NotAllowedError') return 'Permite el micrófono para usar el asistente'
   if (err?.name === 'NotFoundError') return 'No encontré un micrófono'
   if (err?.response?.status === 429) return 'Demasiadas solicitudes de voz, intenta más tarde'
+  if (err?.response?.status === 402) return 'El servicio de imágenes se quedó sin crédito'
   return err?.response?.data?.message ?? err?.message ?? 'Algo falló con el asistente'
 }
 

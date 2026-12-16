@@ -1,14 +1,15 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { RefreshCw } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
-import { hilosApi } from '@/services/api'
 import { regenerateImage } from '@/lib/voice/regenerate'
 import { ARCHIVE_KEY, useArchiveImages } from '@/lib/voice/useArchive'
 import { todayISO } from '@/lib/utils'
 
 function mensaje(e: unknown): string {
   const status = (e as { response?: { status?: number } } | null)?.response?.status
+  if (status === 402) return 'El servicio de imágenes se quedó sin crédito'
+  if (status === 403) return 'Este hilo no genera imágenes'
   if (status === 429) return 'Demasiadas imágenes, intenta más tarde'
   if (status === 422) return 'No hay nada que dibujar en estas respuestas'
   if (status) return `No se pudo dibujar la imagen (error ${status})`
@@ -16,21 +17,17 @@ function mensaje(e: unknown): string {
 }
 
 /** Imagen de hoy de un (momento, hilo) con el botón para (re)generarla. No aparece en hilos sin imágenes. */
-export default function HiloImagen({ moment, hiloId, answers }: {
+export default function HiloImagen({ moment, hiloId, answers, enabled }: {
   moment: string
   hiloId: string
   answers: { questionId: string; body: string }[]
+  /** false = el hilo no genera imágenes; sin el dato se muestra y el servidor decide */
+  enabled?: boolean
 }) {
   const { current } = useAuth()
   const userId = current?.id
   const qc = useQueryClient()
   const images = useArchiveImages(userId)
-  const { data: generaImagenes } = useQuery({
-    queryKey: ['group-images', hiloId],
-    queryFn: () => hilosApi.generaImagenes(hiloId),
-    staleTime: 1000 * 60 * 10,
-  })
-
   const dibujar = useMutation({
     mutationFn: () => regenerateImage({ userId: userId!, moment, hiloId, answers }),
     onSuccess: async () => {
@@ -40,7 +37,7 @@ export default function HiloImagen({ moment, hiloId, answers }: {
     onError: e => toast.error(mensaje(e)),
   })
 
-  if (!generaImagenes || !userId) return null
+  if (enabled === false || !userId) return null
 
   const today = todayISO()
   const actual = images.find(i => i.day === today && i.moment === moment.toUpperCase() && i.hiloId === hiloId)
